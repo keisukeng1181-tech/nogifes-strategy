@@ -1,4 +1,5 @@
 import archive from './borders.js';
+import {compareInvestment} from './investment.js';
 import {songCatalog,songSources} from './songs.js';
 import {chartFor,findSongs,overhead,packRate,recommendSong} from './song-planner.js';
 import {solve} from './engine.js';
@@ -26,7 +27,9 @@ const defaults={free:'',paid:'',cookie:'',lp:'',drink:'',items:'',bonus:'',suppo
   hours:'',natural:'',use:'',...Object.fromEntries(Object.keys(measurements).map(k=>[k,'']))};
 const required=new Set(['estimateSec','estimateLP','estimateRate','maxlp','days','target','hours','songLP','songSec','songPt','eventCost','eventPt','eventSec','up_songLP','up_songSec','up_songPt','up_eventCost','up_eventPt','up_eventSec']);
 const upgradeFields=Object.fromEntries(Object.keys(measurements).map(k=>['up_'+k,'']));
-const initial={...defaults,...upgradeFields};
+const investmentTiers=[['low','低投資'],['mid','中投資'],['high','高投資']];
+const investmentInputs=Object.fromEntries(investmentTiers.flatMap(([key])=>[['gacha_'+key+'_stones',''],['gacha_'+key+'_delta','']]));
+const initial={...defaults,...upgradeFields,...investmentInputs,gachaPaid:false};
 let d={...initial}, packs=[], step=0, importNotice='', lastResult;
 const storageKey='nogifes-strategy:plan-v1';
 const $=id=>document.getElementById(id);
@@ -156,7 +159,7 @@ function packScreen(){
     '<p><button class="alt" data-action="remove" data-index="'+i+'">削除</button></p></fieldset>').join('')+
     (packs.length<30?'<button class="alt" data-action="add">販売パックを追加</button>':'');
 }
-function calculate(){
+function planningInputs(){
   const textKeys=new Set(['calcMode','mode','event','type','member','reward','songType','songRank','songPreset','songQuery','songCondition']);
   const base=Object.fromEntries(Object.keys(defaults).map(k=>[k,textKeys.has(k)||typeof defaults[k]==='boolean'?d[k]:numeric(k)]));
   const enhanced=Object.fromEntries(Object.keys(measurements).map(k=>[k,numeric('up_'+k)]));
@@ -164,6 +167,10 @@ function calculate(){
   const simple=d.calcMode==='simple';
   const measured=d.verifiedUpgrade?[base,enhanced]:[base];
   const scenarios=simple?[estimate(base)]:['auto','boost'].includes(d.songCondition)?measured:measured.map(values=>({...values,...{boostLP:0,boostItems:0,boostPt:0,boostSec:0,boostCookie:0}}));
+  return {base,catalog,scenarios,simple};
+}
+function calculate(){
+  const {base,catalog,scenarios,simple}=planningInputs();
   const outcome=solve(base,catalog,scenarios);
   const recommendation=simple?null:recommendSong(base,catalog,outcome,{name:d.songPreset,condition:d.songCondition,seconds:overhead(d.songOverhead),filter:d.songType,notice:'この条件では選択曲の実測プランを表示します。'});
   return {...outcome,recommendation,mode:d.calcMode,...(simple?{assumptions:scenarios[0],source:d.type==='item'?guideSource:null,sourceChecked:d.type==='item'?guideChecked:null}:{})};
@@ -222,6 +229,37 @@ function measurementFields(){
       d.type==='direct'?'<p>直接pt型の概算には、参考値や想定値を入力します。</p>'+input('estimateLP','想定消費LP／10分')+input('estimateRate','想定獲得pt／1時間'):
       '<p>攻略計算ページの係数を使う概算です。通常曲のptは0として扱い、20 LP単位で試算します。バックグラウンドはサポート特効を加算しません。手動は精密モードを使ってください。</p><p><a href="'+guideSource+'" target="_blank" rel="noopener">係数の出典（'+guideChecked+'確認）</a></p>'+input('estimateSec','イベント曲の秒数')+check('estimateBoost','クッキー2倍の概算を含める'));
 }
+function investmentPanel(){
+  return '<details id="investment-panel"><summary>特効強化・ガチャ投資最適化</summary>'+
+    '<p>低・中・高の投資額と、現在の特効率からの上昇幅（ポイント）を入力してください。各段階で、上昇なし・入力幅の半分・入力幅を比較します。排出確率は未設定です。</p>'+
+    investmentTiers.map(([key,label])=>'<fieldset><legend>'+label+'</legend>'+input('gacha_'+key+'_stones','ガチャに使うダイヤ')+input('gacha_'+key+'_delta','特効上昇幅（0〜1,000ポイント）')+'</fieldset>').join('')+
+    check('gachaPaid','ガチャは有償ダイヤ限定')+
+    '<p>現在の獲得ptに (100＋現在特効＋上昇幅)÷(100＋現在特効) を掛ける試算です。アイテム獲得量と周回時間には補正を掛けません。</p>'+
+    '<p><button data-action="compare-investment">ガチャ投資を比較</button></p><div id="investment-results" aria-live="polite"></div></details>';
+}
+function investmentOutput(){
+  const tiers=investmentTiers.flatMap(([key])=>{
+    const stones=d['gacha_'+key+'_stones'],delta=d['gacha_'+key+'_delta'];
+    return stones===''&&delta===''?[]:[{key,diamonds:Number(stones),delta:delta===''?NaN:Number(delta)}];
+  });
+  if(!tiers.length) throw Error('低・中・高のうち、比較する段階のダイヤ数と上昇幅を入力してください。');
+  const {base,catalog,scenarios}=planningInputs();
+  const {baseline,rows,maxDelta,winners}=compareInvestment(base,catalog,scenarios[0],tiers,{paidOnly:d.gachaPaid});
+  const duration=s=>s===null?'予算・時間内では未到達':fmt(Math.floor(s/60))+'分 '+(s%60)+'秒';
+  const renderCase=(label,{best,fastest})=>table([[label,'＋'+fmt(best.pt)+' pt'],
+    ['最終到達pt',fmt(best.pt+base.current)+' pt'],['ポイント時速',best.time?fmt(Math.floor(best.pt*3600/best.time))+' pt/時':'—'],
+    ['最大ptプランの周回時間',duration(best.time)],['目標ptまでの最短周回時間',duration(fastest)],
+    ['周回用ダイヤ',fmt(best.ref+best.cc)+'個'],['追加課金（ガチャ・周回合計）','¥'+fmt(best.yen)]]);
+  return '<h3>予算内で到達ptが高い候補</h3>'+table(winners.map((key,i)=>[['上昇なし','上昇幅の半分','入力した上昇幅'][i],investmentTiers.find(([value])=>value===key)?.[1]??'ガチャ投資なし']))+
+    '<h3>特効強化なし・周回に直接投資</h3>'+renderCase('ガチャ消費 0個',baseline)+
+    rows.map(row=>{
+      const label=investmentTiers.find(([key])=>key===row.key)[1];
+      const heading='<h3>'+label+' · ガチャ費用 '+fmt(row.diamonds)+'ダイヤ</h3>';
+      if(!row.available) return heading+'<p>所持ダイヤと課金予算の範囲で実行できません。</p>';
+      const cut=row.breakEven===null?'＋'+maxDelta+'ポイントの範囲で上回りません':'＋'+fmt(row.breakEven)+'ポイント以上で直接投資を上回ります';
+      return heading+'<p>損益分岐点 '+cut+'。</p>'+row.cases.map(c=>renderCase(c.label+'（＋'+fmt(c.delta)+'ポイント）',c.result)).join('');
+    }).join('')+'<p>損益分岐点は同じ予算・時間で直接投資の到達ptを超える最小の整数幅です。各結果は想定別の比較で、排出や到達を保証しません。</p>';
+}
 function result(){
   const open=$('result-edit')?.open?' open':'';
   return '<details id="result-edit"'+open+'><summary>最新イベントの値で再計算</summary>'+
@@ -230,7 +268,7 @@ function result(){
     '<p>編成や周回条件を変更した場合は、同じ条件で計測した値を入力してください。</p>'+
     measurementFields()+'<p><button data-action="recalculate">更新して再計算</button></p></details>'+
     '<p id="result-dirty" role="status" hidden>入力が変更されました。「更新して再計算」で結果を表示します。</p>'+
-    '<div id="result-output" tabindex="-1">'+resultOutput()+'</div>';
+    '<div id="result-output" tabindex="-1">'+resultOutput()+'</div>'+investmentPanel();
 }
 const screens=[
   ()=>input('free','無償ダイヤ')+input('paid','有償ダイヤ')+input('cookie','ブーストクッキー')+input('lp','現在LP')+input('drink','回復アイテム合計LP')+input('items','イベントアイテム'),
@@ -260,6 +298,7 @@ $('screen').addEventListener('input',({target})=>{
     if(['member','rank','reward'].includes(key)&&d[key]!==value) d.target='';
     const previous=d[key];
     d[key]=value;
+    if(key.startsWith('gacha')){$('investment-results').textContent='設定を変更しました。再度比較してください。';save();return;}
     const song=chartFor(d.songPreset);
     if(song&&['auto','normal'].includes(d.songCondition)&&key==='songPreset'){
       d.songLP=String(song.lp);d.songSec=String(song.seconds+overhead(d.songOverhead));
@@ -287,6 +326,10 @@ document.querySelector('main').addEventListener('click',({target})=>{
     const invalid=step<7&&[...$('screen').querySelectorAll('input')].find(el=>!el.checkValidity());
     if(invalid){invalid.reportValidity();return;}
     step=(step+1)%8;
+  }else if(action==='compare-investment'){
+    const output=$('investment-results');
+    try{output.innerHTML=investmentOutput();}catch(e){output.textContent=e.message;}
+    return;
   }else if(action==='recalculate'){
     const invalid=[...$('result-edit').querySelectorAll('input')].find(el=>!el.checkValidity());
     if(invalid){invalid.reportValidity();return;}
