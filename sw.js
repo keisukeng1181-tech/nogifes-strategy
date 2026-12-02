@@ -1,5 +1,5 @@
-const cacheName='nogifes-strategy-shell-v4';
-const shell=['./','./index.html','./app.js','./engine.js','./borders.js','./estimate.js','./history.js','./shop.js','./songs.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const cacheName='nogifes-strategy-shell-v5';
+const shell=['./','./index.html','./app.js','./engine.js','./borders.js','./estimate.js','./history.js','./shop.js','./songs.js','./song-planner.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(shell)));
 });

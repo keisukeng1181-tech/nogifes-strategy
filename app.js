@@ -1,5 +1,6 @@
 import archive from './borders.js';
-import {songLists,songSources} from './songs.js';
+import {songCatalog,songSources} from './songs.js';
+import {chartFor,findSongs,overhead,packRate,recommendSong} from './song-planner.js';
 import {solve} from './engine.js';
 import {estimate,guideSource,guideChecked} from './estimate.js';
 import {summarize,readPublicTable,mergePublic} from './history.js';
@@ -21,7 +22,7 @@ const measurements={
 const defaults={free:'',paid:'',cookie:'',lp:'',drink:'',items:'',bonus:'',support:'',maxlp:'',mode:'バックグラウンド',
   event:'',type:'item',current:'',days:'',member:'愛宕',rank:'5',reward:rewards()[0]??'',target:'',margin:'',
   budget:'',refill:'',refillPaid:false,cookiePack:'',cookiePrice:'',upgrade:'',upgradePaid:false,verifiedUpgrade:false,
-  songType:'リズム',songRank:'collection',songPreset:'',calcMode:'precise',estimateSec:'',estimateLP:'',estimateRate:'',estimateBoost:false,
+  songType:'',songRank:'collection',songPreset:'',songQuery:'',songOverhead:'',songCondition:'auto',calcMode:'precise',estimateSec:'',estimateLP:'',estimateRate:'',estimateBoost:false,
   hours:'',natural:'',use:'',...Object.fromEntries(Object.keys(measurements).map(k=>[k,'']))};
 const required=new Set(['estimateSec','estimateLP','estimateRate','maxlp','days','target','hours','songLP','songSec','songPt','eventCost','eventPt','eventSec','up_songLP','up_songSec','up_songPt','up_eventCost','up_eventPt','up_eventSec']);
 const upgradeFields=Object.fromEntries(Object.keys(measurements).map(k=>['up_'+k,'']));
@@ -156,13 +157,16 @@ function packScreen(){
     (packs.length<30?'<button class="alt" data-action="add">販売パックを追加</button>':'');
 }
 function calculate(){
-  const textKeys=new Set(['calcMode','mode','event','type','member','reward']);
+  const textKeys=new Set(['calcMode','mode','event','type','member','reward','songType','songRank','songPreset','songQuery','songCondition']);
   const base=Object.fromEntries(Object.keys(defaults).map(k=>[k,textKeys.has(k)||typeof defaults[k]==='boolean'?d[k]:numeric(k)]));
   const enhanced=Object.fromEntries(Object.keys(measurements).map(k=>[k,numeric('up_'+k)]));
   const catalog=packs.map(p=>({name:String(p.name??''),yen:Number(p.yen),paid:p.paid===''||p.paid==null?NaN:Number(p.paid),free:p.free===''||p.free==null?NaN:Number(p.free),limit:Number(p.limit)}));
   const simple=d.calcMode==='simple';
-  const scenarios=simple?[estimate(base)]:d.verifiedUpgrade?[base,enhanced]:[base];
-  return {...solve(base,catalog,scenarios),mode:d.calcMode,...(simple?{assumptions:scenarios[0],source:d.type==='item'?guideSource:null,sourceChecked:d.type==='item'?guideChecked:null}:{})};
+  const measured=d.verifiedUpgrade?[base,enhanced]:[base];
+  const scenarios=simple?[estimate(base)]:['auto','boost'].includes(d.songCondition)?measured:measured.map(values=>({...values,...{boostLP:0,boostItems:0,boostPt:0,boostSec:0,boostCookie:0}}));
+  const outcome=solve(base,catalog,scenarios);
+  const recommendation=simple?null:recommendSong(base,catalog,outcome,{name:d.songPreset,condition:d.songCondition,seconds:overhead(d.songOverhead),filter:d.songType,notice:'この条件では選択曲の実測プランを表示します。'});
+  return {...outcome,recommendation,mode:d.calcMode,...(simple?{assumptions:scenarios[0],source:d.type==='item'?guideSource:null,sourceChecked:d.type==='item'?guideChecked:null}:{})};
 }
 function planRows(plan){
   return [['到達pt',fmt(plan.pt+numeric('current'))+' pt'],['追加課金','¥'+fmt(plan.yen)],
@@ -175,28 +179,42 @@ function planRows(plan){
 function resultOutput(){
   try{
     lastResult=calculate();
-    const {goal,best,cheapest}=lastResult;
+    const {goal,best,cheapest,recommendation}=lastResult;
+    const rec=recommendation?'<h3>推奨通常曲</h3>'+table([['曲名',recommendation.song.name],[recommendation.reached?'必要周回数':'実行可能周回数',fmt(recommendation.plan.a+recommendation.plan.b)+'回（ブースト '+fmt(recommendation.plan.b)+'回）'],['追加課金','¥'+fmt(recommendation.plan.yen)],['到達pt',fmt(recommendation.plan.pt+numeric('current'))+' pt']])+'<p>'+esc((recommendation.estimated?'概算。':'実測プラン。')+recommendation.context)+(recommendation.reached?'':' 現在の条件では目標未達。')+'</p>':'';
     return '<p class="note">'+(lastResult.mode==='simple'?'簡易モードの概算。入力した前提での目安です。':'精密モード。入力した実測値をもとに計算しています。')+'</p><div class="big">'+fmt(best.pt+numeric('current'))+' pt</div><p>目標 '+fmt(goal)+' pt</p><h3>予算内の最大pt</h3>'+
-      table(planRows(best))+'<h3>目標達成の最小追加課金</h3>'+(cheapest?table(planRows(cheapest)):'<p>入力条件と予算内では '+fmt(goal-best.pt-numeric('current'))+' pt 不足します。</p>')+
+      rec+table(planRows(best))+'<h3>目標達成の最小追加課金</h3>'+(cheapest?table(planRows(cheapest)):'<p>入力条件と予算内では '+fmt(goal-best.pt-numeric('current'))+' pt 不足します。</p>')+
       '<p class="note">自然回復は利用可能な合計LPとして扱います。回復の時刻、LP上限で失われる回復、ランクアップ、順位変動は計算対象外です。</p><button data-action="export">入力・結果をJSON保存</button>';
   }catch(e){
     lastResult=null;
     return '<p class="warn" role="alert">'+esc(e.message)+'</p>';
   }
 }
-function songPicker(){
-  const group=songLists[d.songType]??songLists['リズム'];
-  const choices=(group[d.songRank]??group.collection).map(s=>{
-    const time=Math.floor(s.seconds/60)+':'+String(s.seconds%60).padStart(2,'0');
-    return [s.name,s.name+'（'+s.attribute+'・'+time+'・'+s.lp+' LP・基礎'+(s.items*60/s.seconds).toFixed(1)+'個/分）'];
+function songOptions(){
+  const rate=packRate(packs,d.refillPaid);
+  const yenPerLp=rate!=null&&numeric('refill')>0&&numeric('maxlp')>0?rate*numeric('refill')/numeric('maxlp'):null;
+  return findSongs({query:d.songQuery,type:d.songType,rank:d.songRank,seconds:overhead(d.songOverhead),yenPerLp}).map(s=>{
+    const time=Math.floor(s.total/60)+':'+String(s.total%60).padStart(2,'0');
+    const metric=d.songRank==='paid'?(s.cost==null?'課金効率未算出':'約¥'+s.cost.toFixed(1)+'/100個'):
+      d.songRank==='lp'?(s.items/s.lp).toFixed(2)+'個/LP':(s.items*60/s.total).toFixed(1)+'個/分';
+    return [s.name,s.name+'（'+s.attribute+'・'+s.type+'・'+time+'・'+s.lp+' LP・'+metric+'）'];
   });
-  return '<fieldset><legend>通常曲候補（EXPERT・LP等倍）</legend>'+
-    select('songType','曲タイプ',Object.keys(songLists).map(t=>[t,t==='全タイプ'?'曲タイプが「全タイプ」':t]))+
-    select('songRank','優先する条件',[['collection','収集効率 上位5曲'],['short','演奏時間が短い 上位5曲']])+
-    select('songPreset','通常曲',[['','曲を選択'],...choices])+
-    '<p>選択すると、LPと演奏秒数を入力します。収集効率はボーナスなしの基礎アイテム数÷演奏時間です。画面遷移時間は含まないため、実測に合わせて秒数・獲得pt・アイテム数を調整してください。</p>'+
-    '<p><small>両方の値を照合できた'+songSources.compared+'曲から選出（'+songSources.checked+'確認）。'+
-    '<a href="'+songSources.duration+'" target="_blank" rel="noopener">曲時間</a> · <a href="'+songSources.lp+'" target="_blank" rel="noopener">LP</a> · <a href="'+songSources.rewards+'" target="_blank" rel="noopener">基礎報酬</a></small></p></fieldset>';
+}
+function songPicker(){
+  const options=songOptions();
+  return '<fieldset><legend>通常曲を探す（全'+songCatalog.length+'曲・EXPERT）</legend>'+
+    input('songQuery','曲名・属性・タイプで検索','search')+
+    select('songType','曲タイプ',[['','すべての曲'],...[...new Set(songCatalog.map(s=>s.type))].map(t=>[t,t])])+
+    select('songRank','並べ替え',[['collection','時間効率'],['short','最短楽曲'],['lp','LP効率'],['paid','課金効率']])+
+    input('songOverhead','画面遷移・ロード（秒／周、0〜3600）')+
+    select('songCondition','周回条件',[['auto','等倍・入力済みブーストも比較'],['normal','等倍のみ'],['double','LP消費2倍（実測）'],['triple','LP消費3倍（実測）'],['boost','ブースト使用（実測）']])+
+    select('songPreset','通常曲',[['','曲を選択（'+options.length+'件）'],...options])+
+    '<p>一覧は等倍の基礎値です。時間効率は基礎アイテム数÷（演奏＋遷移時間）。課金効率は登録済みパックと回復条件から求めた100個あたりの参考額です。</p>'+
+    '<p>等倍では選曲時にLPと周回秒数を入力します。倍率・ブースト条件ではゲーム内の実測値を入力してください。ブーストを使う場合は、下のブースト実測欄も入力してください。</p>'+
+    '<p><small>'+songSources.checked+'確認。 <a href="'+songSources.duration+'">曲時間</a> · <a href="'+songSources.lp+'">LP</a> · <a href="'+songSources.rewards+'">基礎報酬</a></small></p></fieldset>';
+}
+function refreshSongOptions(){
+  const options=songOptions();
+  $('songPreset').replaceChildren(new Option('曲を選択（'+options.length+'件）',''),...options.map(([v,t])=>new Option(t,v,false,v===d.songPreset)));
 }
 function measurementFields(){
   return select('calcMode','計算モード',[['precise','精密モード（実測値）'],['simple','簡易モード（概算）']])+
@@ -240,12 +258,17 @@ $('screen').addEventListener('input',({target})=>{
   if(key){
     const value=target.type==='checkbox'?target.checked:target.value;
     if(['member','rank','reward'].includes(key)&&d[key]!==value) d.target='';
+    const previous=d[key];
     d[key]=value;
-    if(key==='songType'||key==='songRank'||key==='songLP'||key==='songSec') d.songPreset='';
-    if(key==='songPreset'&&value){
-      const song=songLists[d.songType]?.[d.songRank]?.find(s=>s.name===value);
-      if(song){d.songLP=String(song.lp);d.songSec=String(song.seconds);}
+    const song=chartFor(d.songPreset);
+    if(song&&['auto','normal'].includes(d.songCondition)&&key==='songPreset'){
+      d.songLP=String(song.lp);d.songSec=String(song.seconds+overhead(d.songOverhead));
     }
+    if(song&&['auto','normal'].includes(d.songCondition)&&key==='songOverhead'&&Number(d.songSec)===song.seconds+overhead(previous)){
+      d.songSec=String(song.seconds+overhead(value));$('songSec').value=d.songSec;
+    }
+    if(key==='songQuery'||key==='songOverhead') refreshSongOptions();
+    if(['songQuery','songType','songRank'].includes(key)){save();return;}
     if(step===7){lastResult=null;$('result-output').hidden=true;$('result-dirty').hidden=false;}
   }
   save();
