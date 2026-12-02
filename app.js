@@ -1,4 +1,5 @@
 import archive from './borders.js';
+import {songLists,songSources} from './songs.js';
 import {solve} from './engine.js';
 import {estimate,guideSource,guideChecked} from './estimate.js';
 import {summarize,readPublicTable,mergePublic} from './history.js';
@@ -20,7 +21,7 @@ const measurements={
 const defaults={free:'',paid:'',cookie:'',lp:'',drink:'',items:'',bonus:'',support:'',maxlp:'',mode:'バックグラウンド',
   event:'',type:'item',current:'',days:'',member:'愛宕',rank:'5',reward:rewards()[0]??'',target:'',margin:'',
   budget:'',refill:'',refillPaid:false,cookiePack:'',cookiePrice:'',upgrade:'',upgradePaid:false,verifiedUpgrade:false,
-  calcMode:'precise',estimateSec:'',estimateLP:'',estimateRate:'',estimateBoost:false,
+  songType:'リズム',songRank:'collection',songPreset:'',calcMode:'precise',estimateSec:'',estimateLP:'',estimateRate:'',estimateBoost:false,
   hours:'',natural:'',use:'',...Object.fromEntries(Object.keys(measurements).map(k=>[k,'']))};
 const required=new Set(['estimateSec','estimateLP','estimateRate','maxlp','days','target','hours','songLP','songSec','songPt','eventCost','eventPt','eventSec','up_songLP','up_songSec','up_songPt','up_eventCost','up_eventPt','up_eventSec']);
 const upgradeFields=Object.fromEntries(Object.keys(measurements).map(k=>['up_'+k,'']));
@@ -183,9 +184,23 @@ function resultOutput(){
     return '<p class="warn" role="alert">'+esc(e.message)+'</p>';
   }
 }
+function songPicker(){
+  const group=songLists[d.songType]??songLists['リズム'];
+  const choices=(group[d.songRank]??group.collection).map(s=>{
+    const time=Math.floor(s.seconds/60)+':'+String(s.seconds%60).padStart(2,'0');
+    return [s.name,s.name+'（'+s.attribute+'・'+time+'・'+s.lp+' LP・基礎'+(s.items*60/s.seconds).toFixed(1)+'個/分）'];
+  });
+  return '<fieldset><legend>通常曲候補（EXPERT・LP等倍）</legend>'+
+    select('songType','曲タイプ',Object.keys(songLists).map(t=>[t,t==='全タイプ'?'曲タイプが「全タイプ」':t]))+
+    select('songRank','優先する条件',[['collection','収集効率 上位5曲'],['short','演奏時間が短い 上位5曲']])+
+    select('songPreset','通常曲',[['','曲を選択'],...choices])+
+    '<p>選択すると、LPと演奏秒数を入力します。収集効率はボーナスなしの基礎アイテム数÷演奏時間です。画面遷移時間は含まないため、実測に合わせて秒数・獲得pt・アイテム数を調整してください。</p>'+
+    '<p><small>両方の値を照合できた'+songSources.compared+'曲から選出（'+songSources.checked+'確認）。'+
+    '<a href="'+songSources.duration+'" target="_blank" rel="noopener">曲時間</a> · <a href="'+songSources.lp+'" target="_blank" rel="noopener">LP</a> · <a href="'+songSources.rewards+'" target="_blank" rel="noopener">基礎報酬</a></small></p></fieldset>';
+}
 function measurementFields(){
   return select('calcMode','計算モード',[['precise','精密モード（実測値）'],['simple','簡易モード（概算）']])+
-    (d.calcMode==='precise'?'<p>現在の編成・周回方式で計測した1周分の結果を入力してください。</p>'+measurementScreen():
+    (d.calcMode==='precise'?'<p>現在の編成・周回方式で計測した1周分の結果を入力してください。</p>'+songPicker()+measurementScreen():
       d.type==='direct'?'<p>直接pt型の概算には、参考値や想定値を入力します。</p>'+input('estimateLP','想定消費LP／10分')+input('estimateRate','想定獲得pt／1時間'):
       '<p>攻略計算ページの係数を使う概算です。通常曲のptは0として扱い、20 LP単位で試算します。バックグラウンドはサポート特効を加算しません。手動は精密モードを使ってください。</p><p><a href="'+guideSource+'" target="_blank" rel="noopener">係数の出典（'+guideChecked+'確認）</a></p>'+input('estimateSec','イベント曲の秒数')+check('estimateBoost','クッキー2倍の概算を含める'));
 }
@@ -226,6 +241,11 @@ $('screen').addEventListener('input',({target})=>{
     const value=target.type==='checkbox'?target.checked:target.value;
     if(['member','rank','reward'].includes(key)&&d[key]!==value) d.target='';
     d[key]=value;
+    if(key==='songType'||key==='songRank'||key==='songLP'||key==='songSec') d.songPreset='';
+    if(key==='songPreset'&&value){
+      const song=songLists[d.songType]?.[d.songRank]?.find(s=>s.name===value);
+      if(song){d.songLP=String(song.lp);d.songSec=String(song.seconds);}
+    }
     if(step===7){lastResult=null;$('result-output').hidden=true;$('result-dirty').hidden=false;}
   }
   save();
