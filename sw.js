@@ -1,0 +1,21 @@
+const cacheName='nogifes-strategy-shell-v3';
+const shell=['./','./index.html','./app.js','./engine.js','./borders.js','./estimate.js','./history.js','./shop.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+self.addEventListener('install',event=>{
+  event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(shell)));
+});
+self.addEventListener('activate',event=>{
+  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('nogifes-strategy-shell-')&&k!==cacheName).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
+});
+self.addEventListener('fetch',event=>{
+  const url=new URL(event.request.url);
+  if(event.request.method!=='GET'||url.origin!==self.location.origin) return;
+  if(event.request.mode==='navigate'){
+    const path=url.pathname;
+    if(path!==new URL('./',self.registration.scope).pathname&&path!==new URL('./index.html',self.registration.scope).pathname) return;
+    event.respondWith(caches.open(cacheName).then(cache=>cache.match('./index.html')).then(hit=>hit||fetch(event.request)));
+    return;
+  }
+  const asset=shell.find(path=>new URL(path,self.registration.scope).href===url.href);
+  if(asset) event.respondWith(caches.open(cacheName).then(cache=>cache.match(asset)).then(hit=>hit||fetch(event.request)));
+});
+
