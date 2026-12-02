@@ -39,7 +39,6 @@ const numeric=(key,source=d)=>source[key]===''||source[key]==null?(required.has(
 
 try{
   const saved=JSON.parse(localStorage.getItem(storageKey));
-  if(saved?.publicArchive?.source===archive.source&&Array.isArray(saved.publicArchive.events)) publicArchive=mergePublic(archive,saved.publicArchive);
   if(saved?.d){
     for(const [k,v] of Object.entries(initial)){
       const value=saved.d[k];
@@ -50,6 +49,7 @@ try{
     if(saved&&Array.isArray(saved.packs)) packs=saved.packs.filter(p=>p&&typeof p==='object'&&!Array.isArray(p));
     step=Number.isInteger(saved.step)?Math.max(0,Math.min(7,saved.step)):0;
   }
+  if(saved?.publicArchive?.source===archive.source&&Array.isArray(saved.publicArchive.events)&&saved.publicArchive.events.every(e=>e&&typeof e.id==='string'&&typeof e.period==='string'&&Array.isArray(e.rows)&&e.rows.every(r=>r&&typeof r.name==='string'&&r.values))) publicArchive=mergePublic(archive,saved.publicArchive);
 }catch{}
 function save(){
   try{localStorage.setItem(storageKey,JSON.stringify({d,packs,step,imported,publicArchive:publicArchive===archive?undefined:publicArchive}));$('save').textContent='この端末に自動保存済み';return true;}
@@ -299,6 +299,12 @@ $('screen').addEventListener('input',({target})=>{
     const previous=d[key];
     d[key]=value;
     if(key.startsWith('gacha')){$('investment-results').textContent='設定を変更しました。再度比較してください。';save();return;}
+    const multiplier=value=>['double','triple'].includes(value)?value:'normal';
+    const changedChart=key==='songPreset'&&value&&previous&&previous!==value;
+    const changedMultiplier=key==='songCondition'&&multiplier(previous)!==multiplier(value);
+    if(changedChart||changedMultiplier){
+      for(const field of ['songLP','songSec','songPt','songItems','boostLP','boostSec','boostPt','boostItems','boostCookie']) d[field]='';
+    }
     const song=chartFor(d.songPreset);
     if(song&&['auto','normal'].includes(d.songCondition)&&key==='songPreset'){
       d.songLP=String(song.lp);d.songSec=String(song.seconds+overhead(d.songOverhead));
@@ -307,8 +313,8 @@ $('screen').addEventListener('input',({target})=>{
       d.songSec=String(song.seconds+overhead(value));$('songSec').value=d.songSec;
     }
     if(key==='songQuery'||key==='songOverhead') refreshSongOptions();
-    if(['songQuery','songType','songRank'].includes(key)){save();return;}
-    if(step===7){lastResult=null;$('result-output').hidden=true;$('result-dirty').hidden=false;}
+    if(['songQuery','songRank'].includes(key)){save();return;}
+    if(step===7){lastResult=null;$('result-output').hidden=true;$('result-dirty').hidden=false;$('investment-results').textContent='攻略条件が変わりました。再度比較してください。';}
   }
   save();
 });
@@ -364,7 +370,27 @@ if('serviceWorker' in navigator){
   const showOffline=()=>{$('offline').textContent=navigator.serviceWorker.controller?'オフライン起動の準備完了':'オフライン起動を準備中';};
   showOffline();
   navigator.serviceWorker.addEventListener('controllerchange',showOffline);
-  navigator.serviceWorker.register('./sw.js').catch(()=>{
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(registration=>{
+    const showUpdate=()=>{
+      if(!registration.waiting||!navigator.serviceWorker.controller) return;
+      const button=document.createElement('button');
+      button.className='alt';
+      button.textContent='最新版に更新';
+      button.addEventListener('click',()=>{
+        if(!save()) return;
+        const waiting=registration.waiting;
+        if(!waiting) return;
+        button.disabled=true;
+        navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload(),{once:true});
+        waiting.postMessage('activate-update');
+      });
+      $('update-status').replaceChildren(button);
+    };
+    const watch=worker=>worker?.addEventListener('statechange',showUpdate);
+    registration.addEventListener('updatefound',()=>watch(registration.installing));
+    watch(registration.installing);
+    showUpdate();
+  }).catch(()=>{
     $('offline').textContent='オフライン機能を開始できませんでした。';
   });
 }else{
